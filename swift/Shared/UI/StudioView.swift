@@ -13,6 +13,11 @@ public final class StudioViewModel: ObservableObject {
     @Published public var hostAudioBadge: String = "AU Host Audio"
     @Published public var detectedNoteLabel: String = "—"
 
+    // CH3 Guitar Looper live telemetry
+    @Published public var looperState: LooperState = .empty
+    @Published public var loopLengthSec: Double = 0.0
+    @Published public var loopProgress: Double = 0.0
+
     private weak var audioUnit: WsSyncDelayAudioUnit?
     private var cancellables = Set<AnyCancellable>()
 
@@ -65,6 +70,7 @@ public final class StudioViewModel: ObservableObject {
 
         let khz = au.hostSampleRate / 1000.0
         self.hostAudioBadge = String(format: "Host Audio · %.1f kHz · %d buf", khz, max(32, au.hostBufferFrames))
+        refreshLiveMeters()
     }
 
     public func refreshLiveMeters() {
@@ -79,6 +85,9 @@ public final class StudioViewModel: ObservableObject {
         if liveDelay > 0.5 {
             self.computedDelayMs = liveDelay
         }
+        self.looperState = au.looperStateSnapshot
+        self.loopLengthSec = au.loopLengthSecondsSnapshot
+        self.loopProgress = au.loopProgressSnapshot
     }
 
     public func mutate(_ change: (inout DelayParametersState) -> Void) {
@@ -88,6 +97,11 @@ public final class StudioViewModel: ObservableObject {
             return
         }
         au.updateState(change)
+    }
+
+    public func sendLooperCommand(_ cmd: LooperCommand) {
+        audioUnit?.triggerLooper(cmd)
+        refreshLiveMeters()
     }
 
     public func toggleBypass() {
@@ -125,13 +139,14 @@ public struct StudioView: View {
     @ObservedObject public var vm: StudioViewModel
     public let isStandalone: Bool
 
-    private let meterTimer = Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()
+    private let meterTimer = Timer.publish(every: 0.12, on: .main, in: .common).autoconnect()
 
     private let bgMain = Color(red: 11/255, green: 14/255, blue: 19/255)
     private let bgCard = Color(red: 19/255, green: 24/255, blue: 32/255)
     private let bgWell = Color(red: 13/255, green: 17/255, blue: 23/255)
     private let accentOrange = Color(red: 234/255, green: 88/255, blue: 12/255)
     private let accentCyan = Color(red: 56/255, green: 189/255, blue: 248/255)
+    private let accentEmerald = Color(red: 16/255, green: 185/255, blue: 129/255)
     private let borderColor = Color(red: 40/255, green: 48/255, blue: 62/255)
 
     public init(vm: StudioViewModel, isStandalone: Bool = false) {
@@ -145,6 +160,7 @@ public struct StudioView: View {
             ScrollView {
                 VStack(spacing: 14) {
                     headerBar
+                    guitarLooperSection
                     timingSection
                     mixerSection(isWide: isWide)
                     dspSlidersSection(isWide: isWide)
@@ -258,7 +274,7 @@ public struct StudioView: View {
                         .font(.caption2.monospaced())
                         .foregroundStyle(.secondary)
                     Spacer()
-                    Text("AUv3 Host Controlled")
+                    Text("IN1: Vocal · IN2: Guitar Looper")
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(Color.gray)
                 }
@@ -274,10 +290,155 @@ public struct StudioView: View {
         .clipShape(RoundedRectangle(cornerRadius: 14))
     }
 
+    private var looperBadgeColor: Color {
+        switch vm.looperState {
+        case .empty: return Color.gray
+        case .recording: return Color.red
+        case .playing: return accentEmerald
+        case .overdubbing: return accentOrange
+        case .stopped: return Color.yellow
+        }
+    }
+
+    private var guitarLooperSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(looperBadgeColor)
+                        .frame(width: 9, height: 9)
+                    Text("CH3 · GUITAR LOOPER (INPUT 2)")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(accentEmerald)
+                }
+
+                Spacer()
+
+                Text(vm.looperState.badgeLabel)
+                    .font(.caption2.monospaced().bold())
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(looperBadgeColor.opacity(0.22))
+                    .foregroundStyle(looperBadgeColor)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+
+                Text(String(format: "%.1f s", vm.loopLengthSec))
+                    .font(.caption.monospacedDigit().bold())
+                    .foregroundStyle(Color.white)
+
+                Button {
+                    vm.mutate { $0.ch3Mute.toggle() }
+                } label: {
+                    Text(vm.state.ch3Mute ? "CH3 MUTED" : "CH3 ACTIVE")
+                        .font(.caption2.weight(.bold))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(vm.state.ch3Mute ? Color.red.opacity(0.24) : Color.green.opacity(0.2))
+                        .foregroundStyle(vm.state.ch3Mute ? Color.red : Color.green)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                }
+            }
+
+            // Loop Progress Bar
+            GeometryReader { barGeo in
+                ZStack(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 4)
+                        .fill(bgWell)
+                    RoundedRectangle(cornerRadius: 4)
+                        .fill(looperBadgeColor)
+                        .frame(width: max(0, min(barGeo.size.width, barGeo.size.width * vm.loopProgress)))
+                }
+            }
+            .frame(height: 8)
+
+            // 5 Hardware-Style Looper Pedal Buttons: REC · PLAY · STOP · DUB · RESET
+            HStack(spacing: 8) {
+                looperPedalButton(
+                    title: "REC",
+                    icon: "record.circle.fill",
+                    isActive: vm.looperState == .recording,
+                    activeColor: Color.red
+                ) { vm.sendLooperCommand(.rec) }
+
+                looperPedalButton(
+                    title: "PLAY",
+                    icon: "play.fill",
+                    isActive: vm.looperState == .playing,
+                    activeColor: accentEmerald
+                ) { vm.sendLooperCommand(.play) }
+
+                looperPedalButton(
+                    title: "STOP",
+                    icon: "stop.fill",
+                    isActive: vm.looperState == .stopped,
+                    activeColor: Color.yellow
+                ) { vm.sendLooperCommand(.stop) }
+
+                looperPedalButton(
+                    title: "DUB",
+                    icon: "plus.circle.fill",
+                    isActive: vm.looperState == .overdubbing,
+                    activeColor: accentOrange
+                ) { vm.sendLooperCommand(.dub) }
+
+                looperPedalButton(
+                    title: "RESET",
+                    icon: "trash.fill",
+                    isActive: false,
+                    activeColor: Color.gray
+                ) { vm.sendLooperCommand(.reset) }
+            }
+
+            HStack(spacing: 14) {
+                sliderRow("Loop Playback", value: Binding(
+                    get: { vm.state.ch3LoopLevel },
+                    set: { v in vm.mutate { $0.ch3LoopLevel = v } }
+                ), range: 0...100, format: "%.0f%%", tint: accentEmerald)
+
+                sliderRow("Guitar Thru", value: Binding(
+                    get: { vm.state.ch3ThruLevel },
+                    set: { v in vm.mutate { $0.ch3ThruLevel = v } }
+                ), range: 0...100, format: "%.0f%%", tint: accentEmerald)
+
+                sliderRow("CH3 Pan", value: Binding(
+                    get: { vm.state.ch3Pan },
+                    set: { v in vm.mutate { $0.ch3Pan = v; $0.outputMode = .panMix } }
+                ), range: -100...100, format: "%.0f", tint: accentEmerald)
+            }
+        }
+        .padding(14)
+        .background(bgCard)
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(accentEmerald.opacity(0.35), lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func looperPedalButton(
+        title: String,
+        icon: String,
+        isActive: Bool,
+        activeColor: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.subheadline.weight(.bold))
+                Text(title)
+                    .font(.caption2.monospaced().weight(.bold))
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 10)
+            .background(isActive ? activeColor.opacity(0.28) : bgWell)
+            .foregroundStyle(isActive ? activeColor : Color.white)
+            .overlay(RoundedRectangle(cornerRadius: 9).stroke(isActive ? activeColor : borderColor, lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 9))
+        }
+    }
+
     private var timingSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("NOTE DIVISION & DELAY ROUTING")
+                Text("CH1 VOCAL DELAY · NOTE DIVISION & ROUTING")
                     .font(.caption.weight(.bold))
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -352,7 +513,7 @@ public struct StudioView: View {
     private func mixerSection(isWide: Bool) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("2-CHANNEL STUDIO MIXER")
+                Text("INPUT 1 VOCAL MIXER (CH1 DELAY · CH2 HARMONY)")
                     .font(.caption.weight(.bold))
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -363,17 +524,18 @@ public struct StudioView: View {
                             $0.outputMode = mode
                             if mode == .splitLR {
                                 $0.ch1Pan = -100
-                                $0.ch2Pan = 100
+                                $0.ch2Pan = -100
+                                $0.ch3Pan = 100
                             }
                         }
                     }
                 )) {
                     ForEach(OutputMode.allCases) { mode in
-                        Text(mode == .splitLR ? "Split L/R" : "Pan Mix").tag(mode)
+                        Text(mode == .splitLR ? "Split (Voc L · Gtr R)" : "Pan Mix").tag(mode)
                     }
                 }
                 .pickerStyle(.segmented)
-                .frame(maxWidth: 220)
+                .frame(maxWidth: 250)
             }
 
             if isWide {
@@ -399,7 +561,7 @@ public struct StudioView: View {
             HStack {
                 HStack(spacing: 6) {
                     Circle().fill(accentOrange).frame(width: 8, height: 8)
-                    Text("CH1 · Synced Delay")
+                    Text("CH1 · Vocal Delay (IN 1)")
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(accentOrange)
                 }
@@ -417,7 +579,7 @@ public struct StudioView: View {
                 }
             }
 
-            sliderRow("CH1 Dry Thru", value: Binding(
+            sliderRow("CH1 Dry Vocal", value: Binding(
                 get: { vm.state.ch1Dry },
                 set: { v in vm.mutate { $0.ch1Dry = v } }
             ), range: 0...100, format: "%.0f%%", tint: accentOrange)
@@ -456,7 +618,7 @@ public struct StudioView: View {
             HStack {
                 HStack(spacing: 6) {
                     Circle().fill(accentCyan).frame(width: 8, height: 8)
-                    Text("CH2 · Vocal Harmony")
+                    Text("CH2 · Vocal Harmony (IN 1)")
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(accentCyan)
                 }
@@ -650,7 +812,7 @@ public struct StudioView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("WEBSOCKET LIVE SYNC (BPM · GATE · MUTES · KEY 0-11)")
+                    Text("WEBSOCKET SYNC (BPM · GATE · KEY 0-11 · LOOPER REC/PLAY/STOP/DUB/RESET)")
                         .font(.caption.weight(.bold))
                         .foregroundStyle(.secondary)
                     HStack(spacing: 6) {

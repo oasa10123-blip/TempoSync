@@ -271,8 +271,10 @@ public final class HostAudioEngine: ObservableObject {
             engine.connect(mixer, to: avAudioUnit, format: stereoFormat)
         } else {
             let sr = stereoFormat.sampleRate
-            let notes: [Double] = [261.63, 293.66, 329.63, 392.0, 329.63, 293.66, 261.63, 220.0]
-            var localPhase = 0.0
+            let vocalNotes: [Double] = [261.63, 293.66, 329.63, 392.0, 329.63, 293.66, 261.63, 220.0]
+            let guitarNotes: [Double] = [110.0, 164.81, 220.0, 196.0, 130.81, 164.81, 196.0, 146.83]
+            var localVocalPhase = 0.0
+            var localGuitarPhase = 0.0
             var localSample = 0
             let node = AVAudioSourceNode(format: stereoFormat) { [weak self] _, _, frameCount, audioBufferList -> OSStatus in
                 let bpm = self?.audioUnit?.effectiveBpmSnapshot ?? 120.0
@@ -283,15 +285,21 @@ public final class HostAudioEngine: ObservableObject {
                       let bufR = abl[1].mData?.assumingMemoryBound(to: Float.self) else { return noErr }
 
                 for i in 0..<Int(frameCount) {
-                    let noteIdx = (localSample / stepSamples) % notes.count
+                    let noteIdx = (localSample / stepSamples) % vocalNotes.count
                     let posInStep = localSample % stepSamples
-                    let env = min(1.0, Double(posInStep) / (0.02 * sr)) * max(0.0, 1.0 - Double(posInStep) / Double(stepSamples))
-                    let freq = notes[noteIdx]
-                    localPhase += freq / sr
-                    if localPhase >= 1.0 { localPhase -= 1.0 }
-                    let sig = Float((sin(2 * .pi * localPhase) * 0.65 + sin(4 * .pi * localPhase) * 0.25 + sin(6 * .pi * localPhase) * 0.1) * env * 0.45)
-                    bufL[i] = sig
-                    bufR[i] = sig
+                    let vocalEnv = min(1.0, Double(posInStep) / (0.02 * sr)) * max(0.0, 1.0 - Double(posInStep) / Double(stepSamples))
+                    let guitarEnv = min(1.0, Double(posInStep) / (0.006 * sr)) * exp(-Double(posInStep) / (0.18 * sr))
+
+                    localVocalPhase += vocalNotes[noteIdx] / sr
+                    if localVocalPhase >= 1.0 { localVocalPhase -= 1.0 }
+
+                    localGuitarPhase += guitarNotes[noteIdx] / sr
+                    if localGuitarPhase >= 1.0 { localGuitarPhase -= 1.0 }
+
+                    // Input 1 (L): Vocal melody for CH1 Delay + CH2 Harmony
+                    bufL[i] = Float((sin(2 * .pi * localVocalPhase) * 0.65 + sin(4 * .pi * localVocalPhase) * 0.25 + sin(6 * .pi * localVocalPhase) * 0.1) * vocalEnv * 0.45)
+                    // Input 2 (R): Guitar pluck for CH3 Looper
+                    bufR[i] = Float((sin(2 * .pi * localGuitarPhase) * 0.55 + sin(4 * .pi * localGuitarPhase) * 0.30 + sin(6 * .pi * localGuitarPhase) * 0.15) * guitarEnv * 0.42)
                     localSample += 1
                 }
                 return noErr

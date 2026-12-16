@@ -5,18 +5,22 @@ public struct ParsedWsControl {
     public var inputMute: Bool?
     public var ch1Mute: Bool?
     public var ch2Mute: Bool?
+    public var ch3Mute: Bool?
     public var harmonyEnabled: Bool?
     public var harmonyKey: HarmonyKey?
     public var harmonyScale: HarmonyScale?
     public var harmonyInterval: HarmonyInterval?
     public var ch2Formant: Double?
     public var ch2HarmonyMix: Double?
+    public var looperCommand: LooperCommand?
+    public var looperCmdSeq: UInt32?
     public var source: String?
 
     public var hasAnyUpdate: Bool {
-        bpm != nil || inputMute != nil || ch1Mute != nil || ch2Mute != nil ||
+        bpm != nil || inputMute != nil || ch1Mute != nil || ch2Mute != nil || ch3Mute != nil ||
         harmonyEnabled != nil || harmonyKey != nil || harmonyScale != nil ||
-        harmonyInterval != nil || ch2Formant != nil || ch2HarmonyMix != nil
+        harmonyInterval != nil || ch2Formant != nil || ch2HarmonyMix != nil ||
+        looperCommand != nil
     }
 }
 
@@ -55,10 +59,24 @@ public enum WsPayloadParser {
             result.ch2Mute = true; return result
         case "unmute_ch2", "ch2:open", "ch2:unmute", "ch2:on", "ch2_open":
             result.ch2Mute = false; return result
+        case "mute_ch3", "ch3:mute", "ch3:off", "ch3_mute":
+            result.ch3Mute = true; return result
+        case "unmute_ch3", "ch3:open", "ch3:unmute", "ch3:on", "ch3_open":
+            result.ch3Mute = false; return result
         case "harmony:on", "harmony_on":
             result.harmonyEnabled = true; return result
         case "harmony:off", "harmony_off":
             result.harmonyEnabled = false; return result
+        case "rec", "record", "looper:rec", "ch3:rec":
+            result.looperCommand = .rec; return result
+        case "play", "looper:play", "ch3:play":
+            result.looperCommand = .play; return result
+        case "stop", "looper:stop", "ch3:stop":
+            result.looperCommand = .stop; return result
+        case "dub", "overdub", "looper:dub", "ch3:dub":
+            result.looperCommand = .dub; return result
+        case "reset", "clear", "looper:reset", "looper:clear", "ch3:reset":
+            result.looperCommand = .reset; return result
         default:
             break
         }
@@ -85,6 +103,11 @@ public enum WsPayloadParser {
 
         if lower.hasPrefix("formant:"), let fmt = Double(trimmed.dropFirst(8).trimmingCharacters(in: .whitespaces)) {
             result.ch2Formant = max(-12.0, min(12.0, fmt))
+            return result
+        }
+
+        if lower.hasPrefix("looper:"), let cmd = parseLooperCommand(String(trimmed.dropFirst(7))) {
+            result.looperCommand = cmd
             return result
         }
 
@@ -123,6 +146,12 @@ public enum WsPayloadParser {
             result.ch2Mute = !o2
         }
 
+        if let m3 = parseBool(json["ch3Mute"] ?? json["muteCh3"] ?? nested?["ch3Mute"] ?? nested?["muteCh3"]) {
+            result.ch3Mute = m3
+        } else if let o3 = parseBool(json["ch3Open"] ?? nested?["ch3Open"]) {
+            result.ch3Mute = !o3
+        }
+
         let keyRaw = json["harmonyKey"] ?? json["songKey"] ?? json["key"] ?? nested?["harmonyKey"] ?? nested?["key"]
         let (parsedKey, inferredScale) = parseKeyAndScale(keyRaw)
         result.harmonyKey = parsedKey
@@ -147,11 +176,32 @@ public enum WsPayloadParser {
             result.ch2HarmonyMix = max(0.0, min(100.0, mix))
         }
 
+        let loopRaw = json["looperCommand"] ?? json["looper"] ?? json["cmd"] ?? nested?["looperCommand"] ?? nested?["looper"]
+        if let cmd = parseLooperCommand(loopRaw) {
+            result.looperCommand = cmd
+        }
+        if let seq = extractDouble(json["looperCmdSeq"] ?? nested?["looperCmdSeq"]), seq >= 0 {
+            result.looperCmdSeq = UInt32(seq)
+        }
+
         if let src = (json["source"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !src.isEmpty {
             result.source = src
         }
 
         return result
+    }
+
+    public static func parseLooperCommand(_ raw: Any?) -> LooperCommand? {
+        guard let str = raw as? String else { return nil }
+        let s = str.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch s {
+        case "rec", "record": return .rec
+        case "play", "start": return .play
+        case "stop", "pause": return .stop
+        case "dub", "overdub": return .dub
+        case "reset", "clear": return .reset
+        default: return nil
+        }
     }
 
     public static func parseKeyAndScale(_ raw: Any?) -> (HarmonyKey?, HarmonyScale?) {

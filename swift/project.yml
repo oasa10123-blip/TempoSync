@@ -1,4 +1,3 @@
-# CI build configuration
 name: WsSyncDelay
 options:
   bundleIdPrefix: com.studiodsp

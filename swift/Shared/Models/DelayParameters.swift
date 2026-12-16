@@ -21,6 +21,7 @@ public enum NoteDivision: Int, CaseIterable, Identifiable, Codable {
         case .thirtySecond: return "1/32"
         }
     }
+
     public var beats: Double {
         switch self {
         case .whole: return 4.0
@@ -32,6 +33,7 @@ public enum NoteDivision: Int, CaseIterable, Identifiable, Codable {
         }
     }
 }
+
 public enum DotMode: Int, CaseIterable, Identifiable, Codable {
     case normal = 0
     case dotted = 1
@@ -74,7 +76,7 @@ public enum OutputMode: Int, CaseIterable, Identifiable, Codable {
     public var id: Int { rawValue }
 
     public var label: String {
-        self == .splitLR ? "Split L/R (CH1→L · CH2→R)" : "Pan Mix (อิสระ)"
+        self == .splitLR ? "Split L/R (Vocal→L · Guitar→R)" : "Pan Mix (อิสระ)"
     }
 }
 
@@ -162,6 +164,46 @@ public enum HarmonyInterval: Int, CaseIterable, Identifiable, Codable {
     }
 }
 
+public enum LooperState: Int, CaseIterable, Identifiable, Codable {
+    case empty = 0
+    case recording = 1
+    case playing = 2
+    case overdubbing = 3
+    case stopped = 4
+
+    public var id: Int { rawValue }
+
+    public var badgeLabel: String {
+        switch self {
+        case .empty: return "EMPTY"
+        case .recording: return "REC"
+        case .playing: return "PLAY"
+        case .overdubbing: return "DUB"
+        case .stopped: return "STOP"
+        }
+    }
+}
+
+public enum LooperCommand: Int32, CaseIterable, Codable {
+    case none = 0
+    case rec = 1
+    case play = 2
+    case stop = 3
+    case dub = 4
+    case reset = 5
+
+    public var wsName: String {
+        switch self {
+        case .none: return "none"
+        case .rec: return "rec"
+        case .play: return "play"
+        case .stop: return "stop"
+        case .dub: return "dub"
+        case .reset: return "reset"
+        }
+    }
+}
+
 public enum DelayParamAddress: AUParameterAddress, CaseIterable {
     case noteDivision = 0
     case dotMode = 1
@@ -187,6 +229,10 @@ public enum DelayParamAddress: AUParameterAddress, CaseIterable {
     case ch2HarmonyInterval = 21
     case ch2Formant = 22
     case ch2HarmonyMix = 23
+    case ch3LoopLevel = 24
+    case ch3ThruLevel = 25
+    case ch3Pan = 26
+    case ch3Mute = 27
 }
 
 public struct DelayParametersState: Equatable, Codable {
@@ -200,11 +246,12 @@ public struct DelayParametersState: Equatable, Codable {
     public var wsSync: Bool = true
     public var manualBpm: Double = 120.0
     public var inputMute: Bool = false
+    // Input 1 -> CH1 Vocal Delay + CH2 Vocal Harmony
     public var ch1Dry: Double = 100.0
     public var ch1Level: Double = 100.0
     public var ch2Level: Double = 100.0
     public var ch1Pan: Double = -100.0
-    public var ch2Pan: Double = 100.0
+    public var ch2Pan: Double = -100.0
     public var ch1Mute: Bool = false
     public var ch2Mute: Bool = false
     public var outputMode: OutputMode = .splitLR
@@ -214,8 +261,45 @@ public struct DelayParametersState: Equatable, Codable {
     public var ch2HarmonyInterval: HarmonyInterval = .thirdUp
     public var ch2Formant: Double = 0.0
     public var ch2HarmonyMix: Double = 50.0
+    // Input 2 -> CH3 Guitar Looper
+    public var ch3LoopLevel: Double = 100.0
+    public var ch3ThruLevel: Double = 100.0
+    public var ch3Pan: Double = 100.0
+    public var ch3Mute: Bool = false
 
     public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        noteDivision = try c.decodeIfPresent(NoteDivision.self, forKey: .noteDivision) ?? .eighth
+        dotMode = try c.decodeIfPresent(DotMode.self, forKey: .dotMode) ?? .dotted
+        feedback = try c.decodeIfPresent(Double.self, forKey: .feedback) ?? 48.0
+        lpfHz = try c.decodeIfPresent(Double.self, forKey: .lpfHz) ?? 7200.0
+        hpfHz = try c.decodeIfPresent(Double.self, forKey: .hpfHz) ?? 110.0
+        stereoMode = try c.decodeIfPresent(StereoMode.self, forKey: .stereoMode) ?? .pingPong
+        glideMs = try c.decodeIfPresent(Double.self, forKey: .glideMs) ?? 45.0
+        wsSync = try c.decodeIfPresent(Bool.self, forKey: .wsSync) ?? true
+        manualBpm = try c.decodeIfPresent(Double.self, forKey: .manualBpm) ?? 120.0
+        inputMute = try c.decodeIfPresent(Bool.self, forKey: .inputMute) ?? false
+        ch1Dry = try c.decodeIfPresent(Double.self, forKey: .ch1Dry) ?? 100.0
+        ch1Level = try c.decodeIfPresent(Double.self, forKey: .ch1Level) ?? 100.0
+        ch2Level = try c.decodeIfPresent(Double.self, forKey: .ch2Level) ?? 100.0
+        ch1Pan = try c.decodeIfPresent(Double.self, forKey: .ch1Pan) ?? -100.0
+        ch2Pan = try c.decodeIfPresent(Double.self, forKey: .ch2Pan) ?? -100.0
+        ch1Mute = try c.decodeIfPresent(Bool.self, forKey: .ch1Mute) ?? false
+        ch2Mute = try c.decodeIfPresent(Bool.self, forKey: .ch2Mute) ?? false
+        outputMode = try c.decodeIfPresent(OutputMode.self, forKey: .outputMode) ?? .splitLR
+        ch2HarmonyEnabled = try c.decodeIfPresent(Bool.self, forKey: .ch2HarmonyEnabled) ?? true
+        ch2HarmonyKey = try c.decodeIfPresent(HarmonyKey.self, forKey: .ch2HarmonyKey) ?? .c
+        ch2HarmonyScale = try c.decodeIfPresent(HarmonyScale.self, forKey: .ch2HarmonyScale) ?? .major
+        ch2HarmonyInterval = try c.decodeIfPresent(HarmonyInterval.self, forKey: .ch2HarmonyInterval) ?? .thirdUp
+        ch2Formant = try c.decodeIfPresent(Double.self, forKey: .ch2Formant) ?? 0.0
+        ch2HarmonyMix = try c.decodeIfPresent(Double.self, forKey: .ch2HarmonyMix) ?? 50.0
+        ch3LoopLevel = try c.decodeIfPresent(Double.self, forKey: .ch3LoopLevel) ?? 100.0
+        ch3ThruLevel = try c.decodeIfPresent(Double.self, forKey: .ch3ThruLevel) ?? 100.0
+        ch3Pan = try c.decodeIfPresent(Double.self, forKey: .ch3Pan) ?? 100.0
+        ch3Mute = try c.decodeIfPresent(Bool.self, forKey: .ch3Mute) ?? false
+    }
 
     public func computedDelayMs(bpm: Double) -> Double {
         let safeBpm = max(20.0, min(350.0, bpm))
@@ -223,7 +307,11 @@ public struct DelayParametersState: Equatable, Codable {
         return max(1.0, min(4000.0, ms))
     }
 
-    public func toCParams(effectiveBpm: Double) -> WsDelayCParams {
+    public func toCParams(
+        effectiveBpm: Double,
+        looperCommand: LooperCommand = .none,
+        looperCommandSeq: UInt32 = 0
+    ) -> WsDelayCParams {
         WsDelayCParams(
             bpm: Float(max(20.0, min(350.0, effectiveBpm))),
             noteDivision: Int32(noteDivision.rawValue),
@@ -247,7 +335,13 @@ public struct DelayParametersState: Equatable, Codable {
             ch2HarmonyScale: Int32(ch2HarmonyScale.rawValue),
             ch2HarmonyInterval: Int32(ch2HarmonyInterval.rawValue),
             ch2FormantSemitones: Float(max(-12.0, min(12.0, ch2Formant))),
-            ch2HarmonyMix: Float(max(0.0, min(1.0, ch2HarmonyMix / 100.0)))
+            ch2HarmonyMix: Float(max(0.0, min(1.0, ch2HarmonyMix / 100.0))),
+            ch3LoopLevel: Float(max(0.0, min(1.0, ch3LoopLevel / 100.0))),
+            ch3ThruLevel: Float(max(0.0, min(1.0, ch3ThruLevel / 100.0))),
+            ch3Pan: Float(max(-1.0, min(1.0, ch3Pan / 100.0))),
+            ch3Mute: ch3Mute,
+            looperCommand: looperCommand.rawValue,
+            looperCommandSeq: looperCommandSeq
         )
     }
 }

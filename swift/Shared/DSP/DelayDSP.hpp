@@ -29,8 +29,8 @@ enum class StereoMode : int {
 };
 
 enum class OutputMode : int {
-    SplitLR = 0, // CH1 Delay -> Left, CH2 Pass-Through -> Right
-    PanMix  = 1  // Independent CH1 & CH2 Pan (-1.0 Left .. +1.0 Right)
+    SplitLR = 0, // CH1+CH2 (Vocal Delay+Harmony) -> Left, CH3 (Guitar Looper) -> Right
+    PanMix  = 1  // Independent CH1, CH2, CH3 Pan (-1.0 Left .. +1.0 Right)
 };
 
 enum class HarmonyScale : int {
@@ -47,6 +47,23 @@ enum class HarmonyInterval : int {
     OctUp     = 5  // +7 scale steps (+8ve)
 };
 
+enum class LooperState : int {
+    Empty       = 0,
+    Recording   = 1,
+    Playing     = 2,
+    Overdubbing = 3,
+    Stopped     = 4
+};
+
+enum class LooperCommand : int {
+    None  = 0,
+    Rec   = 1,
+    Play  = 2,
+    Stop  = 3,
+    Dub   = 4,
+    Reset = 5
+};
+
 struct DelayParams {
     float bpm = 120.0f;
     NoteDivision noteDivision = NoteDivision::Eighth;
@@ -57,22 +74,29 @@ struct DelayParams {
     StereoMode stereoMode = StereoMode::PingPong;
     float glideMs = 45.0f;
     bool inputMute = false;
-    // 2-Channel Mixer: CH1 = Input 1 -> Delay, CH2 = Input 2 -> Thru + Vocal Harmony
+    // 3-Channel Studio Mixer:
+    // Input 1 (inL) -> CH1 Vocal Delay + CH2 Vocal Harmony
+    // Input 2 (inR) -> CH3 Guitar Looper
     float ch1Dry = 1.0f;   // 0.0 - 1.0
     float ch1Level = 1.0f; // 0.0 - 1.0
     float ch2Level = 1.0f; // 0.0 - 1.0
     float ch1Pan = -1.0f;  // -1.0 - +1.0
-    float ch2Pan = 1.0f;   // -1.0 - +1.0
+    float ch2Pan = -1.0f;  // -1.0 - +1.0
     bool ch1Mute = false;
     bool ch2Mute = false;
     OutputMode outputMode = OutputMode::SplitLR;
-    // CH2 Vocal Harmony + Formant
+    // CH2 Vocal Harmony + Formant (sourced from Input 1 vocal)
     bool ch2HarmonyEnabled = true;
     int ch2HarmonyKey = 0; // 0=C .. 11=B
     HarmonyScale ch2HarmonyScale = HarmonyScale::Major;
     HarmonyInterval ch2HarmonyInterval = HarmonyInterval::ThirdUp;
     float ch2FormantSemitones = 0.0f; // -12.0 to +12.0
     float ch2HarmonyMix = 0.50f;      // 0.0 - 1.0
+    // CH3 Guitar Looper (sourced from Input 2 guitar)
+    float ch3LoopLevel = 1.0f; // 0.0 - 1.0 (Loop playback volume)
+    float ch3ThruLevel = 1.0f; // 0.0 - 1.0 (Live guitar monitor thru)
+    float ch3Pan = 1.0f;       // -1.0 - +1.0
+    bool ch3Mute = false;
 };
 
 // Real-time zero-allocation YIN pitch-tracked + key/scale diatonic TD-PSOLA Vocal Harmonizer
@@ -391,6 +415,168 @@ private:
     Grain grains_[kMaxGrains]{};
 };
 
+// Real-time zero-allocation Guitar Looper (Input 2 -> CH3: rec / play / stop / dub / reset)
+class GuitarLooperDSP {
+public:
+    static constexpr float kMaxLoopSeconds = 90.0f;
+
+    void prepare(double sampleRate) {
+        sampleRate_ = std::max(8000.0, sampleRate);
+        maxSamples_ = static_cast<std::size_t>(std::ceil(kMaxLoopSeconds * sampleRate_));
+        buffer_.assign(maxSamples_, 0.0f);
+        fadeSamples_ = std::max<std::size_t>(64, static_cast<std::size_t>(sampleRate_ * 0.005));
+        envCoeff_ = 1.0f - std::exp(-1.0f / (0.002f * static_cast<float>(sampleRate_)));
+        resetLoop();
+    }
+
+    void resetLoop() {
+        if (loopLength_ > 0 && loopLength_ <= buffer_.size()) {
+            std::fill(buffer_.begin(), buffer_.begin() + static_cast<std::ptrdiff_t>(loopLength_), 0.0f);
+        } else if (writePos_ > 0 && writePos_ <= buffer_.size()) {
+            std::fill(buffer_.begin(), buffer_.begin() + static_cast<std::ptrdiff_t>(writePos_), 0.0f);
+        }
+        state_ = LooperState::Empty;
+        writePos_ = 0;
+        playPos_ = 0;
+        loopLength_ = 0;
+        playGain_ = 0.0f;
+    }
+
+    void triggerCommand(LooperCommand cmd) {
+        switch (cmd) {
+            case LooperCommand::Rec: {
+                if (state_ == LooperState::Recording) {
+                    finishRecording(LooperState::Playing);
+                } else {
+                    if (loopLength_ > 0 && loopLength_ <= buffer_.size()) {
+                        std::fill(buffer_.begin(), buffer_.begin() + static_cast<std::ptrdiff_t>(loopLength_), 0.0f);
+                    }
+                    loopLength_ = 0;
+                    writePos_ = 0;
+                    playPos_ = 0;
+                    state_ = LooperState::Recording;
+                }
+                break;
+            }
+            case LooperCommand::Play: {
+                if (state_ == LooperState::Recording) {
+                    finishRecording(LooperState::Playing);
+                } else if (loopLength_ > 0) {
+                    if (state_ == LooperState::Stopped) {
+                        playPos_ = 0;
+                    }
+                    state_ = LooperState::Playing;
+                }
+                break;
+            }
+            case LooperCommand::Stop: {
+                if (state_ == LooperState::Recording) {
+                    finishRecording(LooperState::Stopped);
+                } else if (state_ == LooperState::Playing || state_ == LooperState::Overdubbing) {
+                    state_ = LooperState::Stopped;
+                }
+                break;
+            }
+            case LooperCommand::Dub: {
+                if (state_ == LooperState::Recording) {
+                    finishRecording(LooperState::Overdubbing);
+                } else if (loopLength_ > 0) {
+                    if (state_ == LooperState::Stopped) {
+                        playPos_ = 0;
+                    }
+                    state_ = LooperState::Overdubbing;
+                } else {
+                    // Empty -> start initial recording automatically
+                    writePos_ = 0;
+                    playPos_ = 0;
+                    state_ = LooperState::Recording;
+                }
+                break;
+            }
+            case LooperCommand::Reset: {
+                resetLoop();
+                break;
+            }
+            case LooperCommand::None:
+            default:
+                break;
+        }
+    }
+
+    float processSample(float guitarIn) {
+        if (buffer_.empty()) return 0.0f;
+
+        float loopOut = 0.0f;
+
+        if (state_ == LooperState::Recording) {
+            if (writePos_ < maxSamples_) {
+                buffer_[writePos_] = guitarIn;
+                writePos_ += 1;
+            }
+            if (writePos_ >= maxSamples_) {
+                finishRecording(LooperState::Playing);
+            }
+        } else if ((state_ == LooperState::Playing || state_ == LooperState::Overdubbing) && loopLength_ > 0) {
+            loopOut = buffer_[playPos_];
+            if (state_ == LooperState::Overdubbing) {
+                const float summed = loopOut + guitarIn;
+                buffer_[playPos_] = std::tanh(summed * 0.9f) / 0.9f;
+            }
+            playPos_ = (playPos_ + 1) % loopLength_;
+        }
+
+        const float targetGain = (state_ == LooperState::Playing || state_ == LooperState::Overdubbing) ? 1.0f : 0.0f;
+        playGain_ += envCoeff_ * (targetGain - playGain_);
+        return loopOut * playGain_;
+    }
+
+    LooperState getState() const { return state_; }
+
+    float getLoopLengthSeconds() const {
+        if (state_ == LooperState::Recording) {
+            return static_cast<float>(writePos_ / sampleRate_);
+        }
+        return static_cast<float>(loopLength_ / sampleRate_);
+    }
+
+    float getLoopProgress() const {
+        if (state_ == LooperState::Recording) {
+            return std::min(1.0f, static_cast<float>(writePos_) / static_cast<float>(std::max<std::size_t>(1, maxSamples_)));
+        }
+        if (loopLength_ == 0) return 0.0f;
+        return static_cast<float>(playPos_) / static_cast<float>(loopLength_);
+    }
+
+private:
+    void finishRecording(LooperState nextState) {
+        if (writePos_ < 64) {
+            resetLoop();
+            return;
+        }
+        loopLength_ = std::min(writePos_, maxSamples_);
+        const std::size_t f = std::min(fadeSamples_, loopLength_ / 4);
+        for (std::size_t i = 0; i < f; ++i) {
+            const float g = static_cast<float>(i) / static_cast<float>(std::max<std::size_t>(1, f));
+            buffer_[i] *= g;
+            buffer_[loopLength_ - 1 - i] *= g;
+        }
+        playPos_ = 0;
+        state_ = nextState;
+    }
+
+    double sampleRate_ = 48000.0;
+    std::size_t maxSamples_ = 4320000;
+    std::size_t fadeSamples_ = 240;
+    float envCoeff_ = 0.01f;
+    std::vector<float> buffer_;
+
+    LooperState state_ = LooperState::Empty;
+    std::size_t writePos_ = 0;
+    std::size_t playPos_ = 0;
+    std::size_t loopLength_ = 0;
+    float playGain_ = 0.0f;
+};
+
 class StereoDelayDSP {
 public:
     static constexpr float kMaxDelayMs = 4000.0f;
@@ -418,8 +604,10 @@ public:
         inputGateGain_ = params_.inputMute ? 0.0f : 1.0f;
         ch1GateGain_ = params_.ch1Mute ? 0.0f : 1.0f;
         ch2GateGain_ = params_.ch2Mute ? 0.0f : 1.0f;
+        ch3GateGain_ = params_.ch3Mute ? 0.0f : 1.0f;
         ch2HarmonyGate_ = params_.ch2HarmonyEnabled ? 1.0f : 0.0f;
         harmonyDsp_.prepare(sampleRate_);
+        looperDsp_.prepare(sampleRate_);
     }
 
     void reset() {
@@ -433,6 +621,11 @@ public:
         hpfStateL_ = 0.0f;
         hpfStateR_ = 0.0f;
         harmonyDsp_.reset();
+        looperDsp_.resetLoop();
+    }
+
+    void triggerLooperCommand(LooperCommand cmd) {
+        looperDsp_.triggerCommand(cmd);
     }
 
     void setParameters(const DelayParams& params) {
@@ -450,6 +643,9 @@ public:
         params_.ch2HarmonyKey = ((params_.ch2HarmonyKey % 12) + 12) % 12;
         params_.ch2FormantSemitones = std::clamp(params_.ch2FormantSemitones, -12.0f, 12.0f);
         params_.ch2HarmonyMix = std::clamp(params_.ch2HarmonyMix, 0.0f, 1.0f);
+        params_.ch3LoopLevel = std::clamp(params_.ch3LoopLevel, 0.0f, 1.0f);
+        params_.ch3ThruLevel = std::clamp(params_.ch3ThruLevel, 0.0f, 1.0f);
+        params_.ch3Pan = std::clamp(params_.ch3Pan, -1.0f, 1.0f);
         updateDelayTarget();
     }
 
@@ -488,12 +684,29 @@ public:
         return harmonyDsp_.getLastDetectedMidi();
     }
 
+    int getLooperState() const {
+        return static_cast<int>(looperDsp_.getState());
+    }
+
+    float getLoopLengthSeconds() const {
+        return looperDsp_.getLoopLengthSeconds();
+    }
+
+    float getLoopProgress() const {
+        return looperDsp_.getLoopProgress();
+    }
+
     void processSample(float inL, float inR, float& outL, float& outR) {
         if (bufferSize_ < 8) {
             outL = inL;
             outR = inR;
             return;
         }
+
+        // Input 1 (inL) = Vocal Mic -> CH1 Delay + CH2 Harmony
+        // Input 2 (inR) = Guitar In -> CH3 Guitar Looper
+        const float vocalIn = inL;
+        const float guitarIn = inR;
 
         smoothedDelaySamples_ += glideCoeff_ * (targetDelaySamples_ - smoothedDelaySamples_);
 
@@ -505,7 +718,7 @@ public:
 
         const float targetGate = params_.inputMute ? 0.0f : 1.0f;
         inputGateGain_ += inputGateCoeff_ * (targetGate - inputGateGain_);
-        const float fed1 = inL * inputGateGain_;
+        const float fed1 = vocalIn * inputGateGain_;
 
         float writeL = 0.0f;
         float writeR = 0.0f;
@@ -527,10 +740,12 @@ public:
 
         ch1GateGain_ += inputGateCoeff_ * ((params_.ch1Mute ? 0.0f : 1.0f) - ch1GateGain_);
         ch2GateGain_ += inputGateCoeff_ * ((params_.ch2Mute ? 0.0f : 1.0f) - ch2GateGain_);
+        ch3GateGain_ += inputGateCoeff_ * ((params_.ch3Mute ? 0.0f : 1.0f) - ch3GateGain_);
         ch2HarmonyGate_ += inputGateCoeff_ * ((params_.ch2HarmonyEnabled ? 1.0f : 0.0f) - ch2HarmonyGate_);
 
+        // CH2 Vocal Harmony sourced from Input 1 (vocalIn)
         const float ch2HarmWet = harmonyDsp_.processSample(
-            inR,
+            vocalIn,
             params_.ch2HarmonyEnabled || ch2HarmonyGate_ > 0.001f,
             params_.ch2HarmonyKey,
             params_.ch2HarmonyScale,
@@ -540,18 +755,24 @@ public:
         const float mixAmt = params_.ch2HarmonyMix * ch2HarmonyGate_;
         const float ch2DryAmt = (mixAmt <= 0.5f) ? 1.0f : (1.0f - mixAmt) * 2.0f;
         const float ch2WetAmt = (mixAmt <= 0.5f) ? (mixAmt * 2.0f) : 1.0f;
-        const float ch2Sig = inR * ch2DryAmt + ch2HarmWet * ch2WetAmt;
+        const float ch2Sig = vocalIn * ch2DryAmt + ch2HarmWet * ch2WetAmt;
+
+        // CH3 Guitar Looper sourced from Input 2 (guitarIn)
+        const float loopOut = looperDsp_.processSample(guitarIn);
+        const float ch3Sig = loopOut * params_.ch3LoopLevel + guitarIn * params_.ch3ThruLevel;
 
         const float ch1Gain = params_.ch1Level * ch1GateGain_;
         const float ch2Gain = params_.ch2Level * ch2GateGain_;
+        const float ch3Gain = ch3GateGain_;
 
         if (params_.outputMode == OutputMode::SplitLR) {
-            outL = (inL * params_.ch1Dry + delayedL) * ch1Gain;
-            outR = ch2Sig * ch2Gain;
+            // Split L/R: Left = Vocal (CH1 Delay + CH2 Harmony), Right = Guitar Looper (CH3)
+            outL = (vocalIn * params_.ch1Dry + delayedL) * ch1Gain + ch2Sig * ch2Gain;
+            outR = ch3Sig * ch3Gain;
         } else {
             float dryGL = 0.0f, dryGR = 0.0f;
             computeConstantPowerPan(params_.ch1Pan, dryGL, dryGR);
-            const float dry1 = inL * params_.ch1Dry;
+            const float dry1 = vocalIn * params_.ch1Dry;
 
             float mixL = dry1 * dryGL * ch1Gain;
             float mixR = dry1 * dryGR * ch1Gain;
@@ -578,6 +799,11 @@ public:
             computeConstantPowerPan(params_.ch2Pan, ch2GL, ch2GR);
             mixL += ch2Sig * ch2GL * ch2Gain;
             mixR += ch2Sig * ch2GR * ch2Gain;
+
+            float ch3GL = 0.0f, ch3GR = 0.0f;
+            computeConstantPowerPan(params_.ch3Pan, ch3GL, ch3GR);
+            mixL += ch3Sig * ch3GL * ch3Gain;
+            mixR += ch3Sig * ch3GR * ch3Gain;
 
             outL = mixL;
             outR = mixR;
@@ -680,9 +906,11 @@ private:
     float inputGateGain_ = 1.0f;
     float ch1GateGain_ = 1.0f;
     float ch2GateGain_ = 1.0f;
+    float ch3GateGain_ = 1.0f;
     float ch2HarmonyGate_ = 0.0f;
     float inputGateCoeff_ = 0.005f;
     VocalHarmonyDSP harmonyDsp_;
+    GuitarLooperDSP looperDsp_;
 };
 
 } // namespace WsDelay

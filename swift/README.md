@@ -3,10 +3,10 @@
 โปรเจ็คเวอร์ชัน **Swift + C++ Real-Time DSP** สำหรับติดตั้งบน **iPad** เป็นไฟล์ `.ipa` และใช้งานเป็นปลั๊กอิน **AUv3 (`aufx` / `WSDL` / `SDSP`)** ใน DAW บน iPadOS เช่น **AUM, Loopy Pro, Cubasis, Logic Pro for iPad, GarageBand**
 
 ## ความสามารถครบชุดเหมือนเวอร์ชัน Web / Win32 VST2
-- **CH1 (Input 1 → Delay)**: Sync BPM ผ่าน WebSocket (`1/1` – `1/32`, `Normal / Dot 1.5× / Triplet`), Stereo / Ping-Pong, Feedback LPF/HPF, Tempo Glide และ Input Gate (`inputMute` สำหรับดักเปิดเฉพาะคำ)
-- **CH2 (Input 2 → Pass-Through + Vocal Harmony & Formant)**: ร้องประสานตามคีย์เพลง (`0=C` .. `11=B`, `Major/Minor`), เลือกขั้นคู่ (`-8ve`, `-5th`, `-3rd`, `+3rd`, `+5th`, `+8ve`), ปรับ `Formant (-12..+12 st)` และ `Harm Mix`
-- **2-Channel Mixer**: โหมด `Split L/R` (`CH1→Left`, `CH2→Right`) และ `Pan Mix` พร้อม `CH1 Mute` / `CH2 Mute`
-- **WebSocket Control (`URLSessionWebSocketTask`)**: รับ BPM, `inputMute`, `mute_ch1`, `mute_ch2`, `key:0..11` / `key:Am`, `interval`, `formant`, `harmony:on/off` ได้โดยตรงทั้งในโหมด Standalone App และใน AUv3 Extension
+- **Input 1 → CH1 (Vocal Delay) + CH2 (Vocal Harmony & Formant)**: ใช้ Input 1 รับเสียงร้องเพียงช่องเดียวส่งเข้าทั้ง **CH1 Synced Delay** (Sync BPM ผ่าน WebSocket `1/1`–`1/32`, `Normal / Dot 1.5× / Triplet`, Stereo / Ping-Pong, Feedback LPF/HPF, Tempo Glide, Input Gate) และ **CH2 Vocal Harmony** (`key:0..11` หรือ `Am/C`, ขั้นคู่ `-8ve`..`+8ve`, Formant `-12..+12 st`) พร้อม Level, Pan, Mute แยกอิสระ
+- **Input 2 → CH3 (Guitar Looper)**: รับสัญญาณกีตาร์จาก Input 2 เข้าสู่ **CH3 Looper** (บันทึกได้สูงสุด 90 วินาที พร้อม Loop Seam Crossfade และ Soft-Clip Overdub) ควบคุมครบทั้ง `REC`, `PLAY`, `STOP`, `DUB`, `RESET` และปรับ `Loop Level`, `Thru Level`, `CH3 Pan`, `CH3 Mute`
+- **3-Channel Studio Mixer**: โหมด `Split L/R` (`Vocal CH1+CH2 → Left`, `Guitar Looper CH3 → Right`) และ `Pan Mix` (กำหนดซ้าย/ขวาอิสระทั้ง CH1, CH2, CH3)
+- **WebSocket Control (`URLSessionWebSocketTask`)**: รับ BPM, `inputMute`, `mute_ch1` / `mute_ch2` / `mute_ch3`, `key:0..11` / `key:Am`, `interval`, `formant`, `harmony:on/off` และคำสั่ง Looper (`rec`, `play`, `stop`, `dub`, `reset`) ได้โดยตรงทั้งในโหมด Standalone App และใน AUv3 Extension
 - **Persistent Memory + Standalone Audio Setup**: จำค่าพารามิเตอร์ล่าสุดทั้งหมด (รวมถึงคีย์, โหมด, มิกเซอร์, bypass, URL) เปิดแอปขึ้นมาใหม่ใช้ค่าเดิมทันที พร้อมหน้าตั้งค่า **Input/Output Device, Sample Rate (`44.1 / 48 / 96 kHz`) และ Buffer (`64–1024`)** สำหรับโหมด Standalone (เมื่อใช้งานแบบ AUv3 ใน AUM / Logic Pro / Cubasis จะใช้ค่า Sample Rate และ Buffer ของแอป Host โดยอัตโนมัติ + รองรับการบันทึกค่าไว้กับโปรเจ็ค DAW ผ่าน `fullState`)
 
 
@@ -36,4 +36,4 @@ open WsSyncDelay.xcodeproj
 ## การใช้งาน AUv3 บน iPad
 1. เปิดแอป **TempoSync AUv3** บน iPad อย่างน้อย 1 ครั้ง เพื่ออนุญาตสิทธิ์ **Local Network** (สำหรับเชื่อม `ws://...`) และตั้งค่า WebSocket URL (ค่าจะแชร์อัตโนมัติไปยัง AUv3 ผ่าน App Group `group.com.studiodsp.wssyncdelay`)
 2. เปิด **AUM / Cubasis / Logic Pro for iPad** → เลือก Audio Effect **AUv3** → **StudioDSP: TempoSync Delay**
-3. หากใช้ออดิโออินเตอร์เฟซแบบ 2 Input (เช่น Input 1 = ร้อง/กีตาร์ผ่าน Delay, Input 2 = ร้องประสาน/Way-thru) ให้เลือก Output Mode เป็น **Split L/R** หรือ **Pan Mix** ได้ทันที
+3. หากใช้ออดิโออินเตอร์เฟซแบบ 2 Input (**Input 1 = ไมค์ร้อง (CH1 Delay + CH2 Harmony)**, **Input 2 = กีตาร์ (CH3 Looper)**) ให้เลือก Output Mode เป็น **Split L/R** (ร้องออกซ้าย / กีตาร์ลูปออกขวา) หรือ **Pan Mix** ได้ทันที

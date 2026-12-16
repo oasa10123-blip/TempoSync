@@ -6,6 +6,7 @@
 
 struct WsDelayDSPHandle {
     WsDelay::StereoDelayDSP dsp;
+    uint32_t lastLooperCmdSeq = 0;
 };
 
 WsDelayDSPHandle* wsdelay_create(void) {
@@ -52,7 +53,18 @@ void wsdelay_set_params(WsDelayDSPHandle* handle, WsDelayCParams cParams) {
     p.ch2HarmonyInterval = static_cast<WsDelay::HarmonyInterval>(std::clamp<int>(cParams.ch2HarmonyInterval, 0, 5));
     p.ch2FormantSemitones = cParams.ch2FormantSemitones;
     p.ch2HarmonyMix = cParams.ch2HarmonyMix;
+    p.ch3LoopLevel = cParams.ch3LoopLevel;
+    p.ch3ThruLevel = cParams.ch3ThruLevel;
+    p.ch3Pan = cParams.ch3Pan;
+    p.ch3Mute = cParams.ch3Mute;
     handle->dsp.setParameters(p);
+
+    if (cParams.looperCommandSeq != handle->lastLooperCmdSeq) {
+        handle->lastLooperCmdSeq = cParams.looperCommandSeq;
+        if (cParams.looperCommand >= 1 && cParams.looperCommand <= 5) {
+            handle->dsp.triggerLooperCommand(static_cast<WsDelay::LooperCommand>(cParams.looperCommand));
+        }
+    }
 }
 
 void wsdelay_process_stereo(
@@ -76,7 +88,7 @@ void wsdelay_process_stereo(
 
     for (int32_t i = 0; i < frameCount; ++i) {
         const float l = inL ? inL[i] : 0.0f;
-        const float r = inR ? inR[i] : l;
+        const float r = inR ? inR[i] : 0.0f;
         float ol = 0.0f;
         float or_ = 0.0f;
         handle->dsp.processSample(l, r, ol, or_);
@@ -93,4 +105,19 @@ float wsdelay_get_current_delay_ms(const WsDelayDSPHandle* handle) {
 float wsdelay_get_detected_midi(const WsDelayDSPHandle* handle) {
     if (!handle) return 57.0f;
     return handle->dsp.getLastDetectedMidi();
+}
+
+int32_t wsdelay_get_looper_state(const WsDelayDSPHandle* handle) {
+    if (!handle) return 0;
+    return handle->dsp.getLooperState();
+}
+
+float wsdelay_get_loop_length_seconds(const WsDelayDSPHandle* handle) {
+    if (!handle) return 0.0f;
+    return handle->dsp.getLoopLengthSeconds();
+}
+
+float wsdelay_get_loop_progress(const WsDelayDSPHandle* handle) {
+    if (!handle) return 0.0f;
+    return handle->dsp.getLoopProgress();
 }

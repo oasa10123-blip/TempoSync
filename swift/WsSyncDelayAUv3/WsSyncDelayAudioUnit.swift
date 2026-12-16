@@ -29,6 +29,10 @@ public final class WsSyncDelayAudioUnit: AUAudioUnit {
     private var cachedCParams: WsDelayCParams
     private var activeWsBpm: Double
 
+    private var pendingLooperCommand: LooperCommand = .none
+    private var looperCommandSeq: UInt32 = 0
+    private var lastWsLooperSeq: UInt32 = 0
+
     private var isSyncingTreeFromState = false
     private var pendingPersistWorkItem: DispatchWorkItem?
 
@@ -55,6 +59,18 @@ public final class WsSyncDelayAudioUnit: AUAudioUnit {
 
     public var detectedMidiSnapshot: Double {
         Double(wsdelay_get_detected_midi(dspHandle))
+    }
+
+    public var looperStateSnapshot: LooperState {
+        LooperState(rawValue: Int(wsdelay_get_looper_state(dspHandle))) ?? .empty
+    }
+
+    public var loopLengthSecondsSnapshot: Double {
+        Double(wsdelay_get_loop_length_seconds(dspHandle))
+    }
+
+    public var loopProgressSnapshot: Double {
+        Double(wsdelay_get_loop_progress(dspHandle))
     }
 
     public override var shouldBypassEffect: Bool {
@@ -127,7 +143,6 @@ public final class WsSyncDelayAudioUnit: AUAudioUnit {
         }
     }
 
-    // MARK: - AUv3 Host Preset / Project State (AUM, Logic Pro, Cubasis, GarageBand)
     public override var fullState: [String: Any]? {
         get {
             var dict = super.fullState ?? [:]
@@ -159,7 +174,11 @@ public final class WsSyncDelayAudioUnit: AUAudioUnit {
                 state = decoded.parameters
                 activeWsBpm = max(20.0, min(350.0, decoded.lastWsBpm))
                 let effBpm = state.wsSync ? activeWsBpm : state.manualBpm
-                cachedCParams = state.toCParams(effectiveBpm: effBpm)
+                cachedCParams = state.toCParams(
+                    effectiveBpm: effBpm,
+                    looperCommand: pendingLooperCommand,
+                    looperCommandSeq: looperCommandSeq
+                )
                 os_unfair_lock_unlock(stateLock)
 
                 super.shouldBypassEffect = decoded.bypass
@@ -223,10 +242,10 @@ public final class WsSyncDelayAudioUnit: AUAudioUnit {
 
             let frames = Int32(frameCount)
             let outL = abl[0].mData?.assumingMemoryBound(to: Float.self)
-            let outR = (abl.count > 1) ? abl[1].mData?.assumingMemoryBound(to: Float.self) : outL
+            let outR = (abl.count > 1) ? abl[1].mData?.assumingMemoryBound(to: Float.self) : nil
 
-            if let outL, let outR {
-                wsdelay_process_stereo(handle, outL, outR, outL, outR, frames, self.shouldBypassEffect)
+            if let outL {
+                wsdelay_process_stereo(handle, outL, outR, outL, outR ?? outL, frames, self.shouldBypassEffect)
             }
 
             return noErr
@@ -258,11 +277,16 @@ public final class WsSyncDelayAudioUnit: AUAudioUnit {
         let pHarmIv = AUParameterTree.createParameter(withIdentifier: "ch2HarmonyInterval", name: "Harmony Interval", address: DelayParamAddress.ch2HarmonyInterval.rawValue, min: 0, max: 5, unit: .indexed, unitName: nil, flags: [.flag_IsReadable, .flag_IsWritable], valueStrings: HarmonyInterval.allCases.map(\.label), dependentParameters: nil)
         let pFormant = AUParameterTree.createParameter(withIdentifier: "ch2Formant", name: "CH2 Formant", address: DelayParamAddress.ch2Formant.rawValue, min: -12, max: 12, unit: .relativeSemiTones, unitName: "st", flags: [.flag_IsReadable, .flag_IsWritable], valueStrings: nil, dependentParameters: nil)
         let pHarmMix = AUParameterTree.createParameter(withIdentifier: "ch2HarmonyMix", name: "Harmony Mix", address: DelayParamAddress.ch2HarmonyMix.rawValue, min: 0, max: 100, unit: .percent, unitName: "%", flags: [.flag_IsReadable, .flag_IsWritable], valueStrings: nil, dependentParameters: nil)
+        let pCh3Loop = AUParameterTree.createParameter(withIdentifier: "ch3LoopLevel", name: "CH3 Loop Level", address: DelayParamAddress.ch3LoopLevel.rawValue, min: 0, max: 100, unit: .percent, unitName: "%", flags: [.flag_IsReadable, .flag_IsWritable], valueStrings: nil, dependentParameters: nil)
+        let pCh3Thru = AUParameterTree.createParameter(withIdentifier: "ch3ThruLevel", name: "CH3 Guitar Thru", address: DelayParamAddress.ch3ThruLevel.rawValue, min: 0, max: 100, unit: .percent, unitName: "%", flags: [.flag_IsReadable, .flag_IsWritable], valueStrings: nil, dependentParameters: nil)
+        let pCh3Pan = AUParameterTree.createParameter(withIdentifier: "ch3Pan", name: "CH3 Pan", address: DelayParamAddress.ch3Pan.rawValue, min: -100, max: 100, unit: .pan, unitName: nil, flags: [.flag_IsReadable, .flag_IsWritable], valueStrings: nil, dependentParameters: nil)
+        let pCh3Mute = AUParameterTree.createParameter(withIdentifier: "ch3Mute", name: "CH3 Mute", address: DelayParamAddress.ch3Mute.rawValue, min: 0, max: 1, unit: .boolean, unitName: nil, flags: [.flag_IsReadable, .flag_IsWritable], valueStrings: nil, dependentParameters: nil)
 
         let allParams = [
             pNote, pDot, pFb, pLpf, pHpf, pStereo, pGlide, pWsSync, pManualBpm, pInputMute,
             pCh1Dry, pCh1Lvl, pCh2Lvl, pCh1Pan, pCh2Pan, pCh1Mute, pCh2Mute, pOutMode,
-            pHarmOn, pHarmKey, pHarmScale, pHarmIv, pFormant, pHarmMix
+            pHarmOn, pHarmKey, pHarmScale, pHarmIv, pFormant, pHarmMix,
+            pCh3Loop, pCh3Thru, pCh3Pan, pCh3Mute
         ]
         _parameterTree = AUParameterTree.createTree(withChildren: allParams)
 
@@ -297,16 +321,37 @@ public final class WsSyncDelayAudioUnit: AUAudioUnit {
                 if let m = parsed.inputMute { self.state.inputMute = m }
                 if let m1 = parsed.ch1Mute { self.state.ch1Mute = m1 }
                 if let m2 = parsed.ch2Mute { self.state.ch2Mute = m2 }
+                if let m3 = parsed.ch3Mute { self.state.ch3Mute = m3 }
                 if let h = parsed.harmonyEnabled { self.state.ch2HarmonyEnabled = h }
                 if let k = parsed.harmonyKey { self.state.ch2HarmonyKey = k }
                 if let sc = parsed.harmonyScale { self.state.ch2HarmonyScale = sc }
                 if let iv = parsed.harmonyInterval { self.state.ch2HarmonyInterval = iv }
                 if let fmt = parsed.ch2Formant { self.state.ch2Formant = fmt }
                 if let mix = parsed.ch2HarmonyMix { self.state.ch2HarmonyMix = mix }
+
+                if let cmd = parsed.looperCommand, cmd != .none {
+                    var shouldTrigger = true
+                    if let seq = parsed.looperCmdSeq {
+                        if seq <= self.lastWsLooperSeq {
+                            shouldTrigger = false
+                        } else {
+                            self.lastWsLooperSeq = seq
+                        }
+                    }
+                    if shouldTrigger {
+                        self.pendingLooperCommand = cmd
+                        self.looperCommandSeq &+= 1
+                        if self.looperCommandSeq == 0 { self.looperCommandSeq = 1 }
+                    }
+                }
             }
             let snapshotState = self.state
             let bpm = self.state.wsSync ? self.activeWsBpm : self.state.manualBpm
-            self.cachedCParams = self.state.toCParams(effectiveBpm: bpm)
+            self.cachedCParams = self.state.toCParams(
+                effectiveBpm: bpm,
+                looperCommand: self.pendingLooperCommand,
+                looperCommandSeq: self.looperCommandSeq
+            )
             os_unfair_lock_unlock(self.stateLock)
 
             self.pushStateToParameterTree(snapshotState)
@@ -317,12 +362,37 @@ public final class WsSyncDelayAudioUnit: AUAudioUnit {
         }
     }
 
+    public func triggerLooper(_ cmd: LooperCommand) {
+        guard cmd != .none else { return }
+        os_unfair_lock_lock(stateLock)
+        pendingLooperCommand = cmd
+        looperCommandSeq &+= 1
+        if looperCommandSeq == 0 { looperCommandSeq = 1 }
+        let bpm = state.wsSync ? activeWsBpm : state.manualBpm
+        cachedCParams = state.toCParams(
+            effectiveBpm: bpm,
+            looperCommand: pendingLooperCommand,
+            looperCommandSeq: looperCommandSeq
+        )
+        let cParams = cachedCParams
+        os_unfair_lock_unlock(stateLock)
+        // Also apply immediately when audio render isn't running so UI state stays responsive
+        wsdelay_set_params(dspHandle, cParams)
+        DispatchQueue.main.async { [weak self] in
+            self?.onStateDidChange?()
+        }
+    }
+
     public func updateState(_ mutate: (inout DelayParametersState) -> Void, syncTree: Bool = true) {
         os_unfair_lock_lock(stateLock)
         mutate(&state)
         let updated = state
         let bpm = state.wsSync ? activeWsBpm : state.manualBpm
-        cachedCParams = state.toCParams(effectiveBpm: bpm)
+        cachedCParams = state.toCParams(
+            effectiveBpm: bpm,
+            looperCommand: pendingLooperCommand,
+            looperCommandSeq: looperCommandSeq
+        )
         os_unfair_lock_unlock(stateLock)
 
         if syncTree {
@@ -339,7 +409,11 @@ public final class WsSyncDelayAudioUnit: AUAudioUnit {
         os_unfair_lock_lock(stateLock)
         state = fresh
         activeWsBpm = 120.0
-        cachedCParams = fresh.toCParams(effectiveBpm: 120.0)
+        cachedCParams = fresh.toCParams(
+            effectiveBpm: 120.0,
+            looperCommand: pendingLooperCommand,
+            looperCommandSeq: looperCommandSeq
+        )
         os_unfair_lock_unlock(stateLock)
 
         super.shouldBypassEffect = false
@@ -378,7 +452,11 @@ public final class WsSyncDelayAudioUnit: AUAudioUnit {
     private func syncParamsToDSP() {
         os_unfair_lock_lock(stateLock)
         let bpm = state.wsSync ? activeWsBpm : state.manualBpm
-        cachedCParams = state.toCParams(effectiveBpm: bpm)
+        cachedCParams = state.toCParams(
+            effectiveBpm: bpm,
+            looperCommand: pendingLooperCommand,
+            looperCommandSeq: looperCommandSeq
+        )
         let cParams = cachedCParams
         os_unfair_lock_unlock(stateLock)
         wsdelay_set_params(dspHandle, cParams)
@@ -412,6 +490,10 @@ public final class WsSyncDelayAudioUnit: AUAudioUnit {
             case .ch2HarmonyInterval: s.ch2HarmonyInterval = HarmonyInterval(rawValue: Int(value.rounded())) ?? .thirdUp
             case .ch2Formant: s.ch2Formant = Double(value)
             case .ch2HarmonyMix: s.ch2HarmonyMix = Double(value)
+            case .ch3LoopLevel: s.ch3LoopLevel = Double(value)
+            case .ch3ThruLevel: s.ch3ThruLevel = Double(value)
+            case .ch3Pan: s.ch3Pan = Double(value)
+            case .ch3Mute: s.ch3Mute = value >= 0.5
             }
         }, syncTree: false)
     }
@@ -448,6 +530,10 @@ public final class WsSyncDelayAudioUnit: AUAudioUnit {
         case .ch2HarmonyInterval: return AUValue(s.ch2HarmonyInterval.rawValue)
         case .ch2Formant: return AUValue(s.ch2Formant)
         case .ch2HarmonyMix: return AUValue(s.ch2HarmonyMix)
+        case .ch3LoopLevel: return AUValue(s.ch3LoopLevel)
+        case .ch3ThruLevel: return AUValue(s.ch3ThruLevel)
+        case .ch3Pan: return AUValue(s.ch3Pan)
+        case .ch3Mute: return s.ch3Mute ? 1 : 0
         }
     }
 }
