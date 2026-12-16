@@ -45,6 +45,8 @@ public enum DotMode: Int, CaseIterable, Identifiable, Codable {
         case .dotted: return "Dot 1.5×"
         case .triplet: return "Triplet"
         }
+    }
+
     public var multiplier: Double {
         switch self {
         case .normal: return 1.0
