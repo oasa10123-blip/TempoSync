@@ -1,0 +1,63 @@
+name: WsSyncDelay
+options:
+  bundleIdPrefix: com.studiodsp
+  deploymentTarget:
+    iOS: "16.0"
+  xcodeVersion: "15.4"
+
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    CLANG_CXX_LANGUAGE_STANDARD: "c++17"
+    CLANG_CXX_LIBRARY: "libc++"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    HEADER_SEARCH_PATHS:
+      - "$(SRCROOT)/Shared/DSP"
+
+targets:
+  WsSyncDelay:
+    type: application
+    platform: iOS
+    sources:
+      - path: WsSyncDelayApp
+      - path: Shared
+      - path: WsSyncDelayAUv3/WsSyncDelayAudioUnit.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.studiodsp.wssyncdelay
+        INFOPLIST_FILE: WsSyncDelayApp/Info.plist
+        CODE_SIGN_ENTITLEMENTS: WsSyncDelayApp/WsSyncDelayApp.entitlements
+        SWIFT_OBJC_BRIDGING_HEADER: WsSyncDelayApp/WsSyncDelayApp-Bridging-Header.h
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SUPPORTS_MACCATALYST: NO
+    dependencies:
+      - target: WsSyncDelayAUv3
+        embed: true
+      - sdk: AVFoundation.framework
+      - sdk: AVKit.framework
+      - sdk: AudioToolbox.framework
+
+  WsSyncDelayAUv3:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: WsSyncDelayAUv3
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.studiodsp.wssyncdelay.auv3
+        INFOPLIST_FILE: WsSyncDelayAUv3/Info.plist
+        CODE_SIGN_ENTITLEMENTS: WsSyncDelayAUv3/WsSyncDelayAUv3.entitlements
+        SWIFT_OBJC_BRIDGING_HEADER: WsSyncDelayAUv3/WsSyncDelayAUv3-Bridging-Header.h
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
+    dependencies:
+      - sdk: AVFoundation.framework
+      - sdk: AudioToolbox.framework
+      - sdk: CoreAudioKit.framework

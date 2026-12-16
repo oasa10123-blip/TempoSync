@@ -1,0 +1,50 @@
+name: Build iPad IPA (TempoSync AUv3)
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - "swift/**"
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+    defaults:
+      run:
+        working-directory: swift
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build unsigned Release .app + .appex for iOS/iPadOS
+        run: |
+          xcodebuild \
+            -project WsSyncDelay.xcodeproj \
+            -scheme WsSyncDelay \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            clean build
+
+      - name: Package .ipa
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/WsSyncDelay.app Payload/
+          zip -qry WsSyncDelay-iPad-unsigned.ipa Payload
+
+      - name: Upload .ipa Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WsSyncDelay-iPad-unsigned-ipa
+          path: swift/WsSyncDelay-iPad-unsigned.ipa
