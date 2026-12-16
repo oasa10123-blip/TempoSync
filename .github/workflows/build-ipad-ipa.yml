@@ -43,7 +43,7 @@ jobs:
           cp -R build/Build/Products/Release-iphoneos/WsSyncDelay.app Payload/
           zip -qry WsSyncDelay-iPad-unsigned.ipa Payload
 
-      - name: Upload .ipa Artifact
+      - name: Upload .IPA Artifact
         uses: actions/upload-artifact@v4
         with:
           name: WsSyncDelay-iPad-unsigned-ipa
